@@ -50,8 +50,8 @@ node tools/smoke.mjs
 ## Learn Blood
 
 - **[Blood Harbor](https://drunk-kraken.github.io/blood-harbor/)** — searchable Blood package index and guides
-- **[Blueprint Kits on Whop](https://whop.com/blueprint-kits/)** — Blood v0.0.26 starter templates, AI context packs & upgrade kits (code `BLOODLAUNCH` for 20% off until Jan 11, 2027)
-- **[Blueprint Kits on Gumroad](https://blueprintkits.gumroad.com)** — same Blood v0.0.26 kits on Gumroad
+- **[Blueprint Kits on Whop](https://whop.com/blueprint-kits/?utm_source=harbor&utm_medium=article&utm_campaign=blood-ene)** — Blood v0.0.26 starter templates, AI context packs & upgrade kits (code `BLOODLAUNCH` for 20% off until Jan 11, 2027)
+- **[Blueprint Kits on Gumroad](https://blueprintkits.gumroad.com?utm_source=harbor&utm_medium=article&utm_campaign=blood-ene)** — same Blood v0.0.26 kits on Gumroad
 
 ## License
 
