@@ -1,0 +1,327 @@
+/// The four services Brimstone depends on.
+/// The engine asks for laws of physics, heat, vision and chance; the caller swaps them with `provide`.
+namespace brim
+
+@inline
+@overflow(wrap)
+pub fn mix32(x: u32) -> u32 {
+    let s: u32 = x ^ (x >> 16)
+    s = s * 0x7feb352d
+    s = s ^ (s >> 15)
+    s = s * 0x846ca68b
+    s ^ (s >> 16)
+}
+
+@inline
+@overflow(wrap)
+pub fn hash3(a: u32, b: u32, c: u32) -> u32 {
+    mix32(a ^ (b * 0x9e3779b1) ^ (c * 0x85ebca6b))
+}
+
+@inline
+pub fn rgba(r: u32, g: u32, b: u32) -> u32 {
+    let cr = std.num.min(r, 255)
+    let cg = std.num.min(g, 255)
+    let cb = std.num.min(b, 255)
+    0xff000000 | (cb << 16) | (cg << 8) | cr
+}
+
+/// Preferred single-step fall vector for a cell.
+@derive(Copy, Eq)
+pub struct Dir {
+    dx: i32
+    dy: i32
+}
+
+/// Gravity law: decides which way heavy grains and liquids try to move.
+pub service Gravity default Gravity.Earth {
+    fn pull(x: i32, y: i32, w: i32, h: i32, tick: u64) -> Dir
+}
+
+/// Standard downward gravity.
+pub layer Gravity.Earth: Gravity {
+    fn pull(_x: i32, _y: i32, _w: i32, _h: i32, _tick: u64) -> Dir {
+        Dir { dx: 0, dy: 1 }
+    }
+}
+
+/// Inverted gravity: everything falls toward the ceiling.
+pub layer Gravity.Invert: Gravity {
+    fn pull(_x: i32, _y: i32, _w: i32, _h: i32, _tick: u64) -> Dir {
+        Dir { dx: 0, dy: -1 }
+    }
+}
+
+/// Weightless drift: grains and liquids float freely.
+pub layer Gravity.Zero: Gravity {
+    fn pull(_x: i32, _y: i32, _w: i32, _h: i32, _tick: u64) -> Dir {
+        Dir { dx: 0, dy: 0 }
+    }
+}
+
+/// Swirling maelstrom pulling every grain into a glowing orbit around the center.
+pub layer Gravity.Vortex: Gravity {
+    fn pull(x: i32, y: i32, w: i32, h: i32, tick: u64) -> Dir {
+        let cx = w / 2
+        let cy = h / 2
+        let rx = x - cx
+        let ry = y - cy
+        // Tangential (-ry, rx) plus slight inward pull (-rx, -ry)
+        let tx = -ry * 3 - rx
+        let ty = rx * 3 - ry
+        let ax = if tx < 0 { -tx } else { tx }
+        let ay = if ty < 0 { -ty } else { ty }
+        let dx: i32 = if ax == 0 { 0 } else if tx > 0 { 1 } else { -1 }
+        let dy: i32 = if ay == 0 { 0 } else if ty > 0 { 1 } else { -1 }
+        // Bias toward dominant axis so orbits stay smooth and circular
+        let r = hash3(x.to_u32(), y.to_u32(), tick.to_u32())
+        if ax > ay * 2 && (r & 3) != 0 {
+            Dir { dx, dy: 0 }
+        } else if ay > ax * 2 && (r & 3) != 0 {
+            Dir { dx: 0, dy }
+        } else {
+            Dir { dx, dy }
+        }
+    }
+}
+
+/// Thermodynamic parameters controlling heat diffusion and phase changes.
+@derive(Copy)
+pub struct ThermoParams {
+    ambient: f32
+    diffusion: f32
+    cool_rate: f32
+    ignite_scale: f32
+    freeze_temp: f32
+}
+
+pub service Thermo default Thermo.Ambient {
+    fn params() -> ThermoParams
+}
+
+pub layer Thermo.Ambient: Thermo {
+    fn params() -> ThermoParams {
+        ThermoParams {
+            ambient: 22.0,
+            diffusion: 0.22,
+            cool_rate: 0.008,
+            ignite_scale: 1.0,
+            freeze_temp: 0.0,
+        }
+    }
+}
+
+/// Wrapping layer: superheats whatever thermodynamics sit below it.
+pub layer Thermo.Inferno: Thermo needs { Thermo } {
+    fn params() -> ThermoParams {
+        let p = Thermo.params()
+        ThermoParams {
+            ambient: p.ambient + 210.0,
+            diffusion: (p.diffusion * 1.45).min(0.45),
+            cool_rate: p.cool_rate * 0.35,
+            ignite_scale: p.ignite_scale * 0.62,
+            freeze_temp: p.freeze_temp - 80.0,
+        }
+    }
+}
+
+/// Wrapping layer: deep freeze over whatever thermodynamics sit below it.
+pub layer Thermo.Frost: Thermo needs { Thermo } {
+    fn params() -> ThermoParams {
+        let p = Thermo.params()
+        ThermoParams {
+            ambient: p.ambient - 68.0,
+            diffusion: (p.diffusion * 1.35).min(0.42),
+            cool_rate: p.cool_rate * 3.8,
+            ignite_scale: p.ignite_scale * 1.85,
+            freeze_temp: p.freeze_temp + 12.0,
+        }
+    }
+}
+
+/// Deterministic randomness service.
+pub service Fate default Fate.Dice {
+    fn roll(seed: u32, tick: u64, idx: u32) -> u32
+}
+
+pub layer Fate.Dice: Fate {
+    fn roll(seed: u32, tick: u64, idx: u32) -> u32 {
+        hash3(seed, tick.to_u32(), idx)
+    }
+}
+
+/// Visual rendering lens: decides how each cell's material, heat and light become a pixel.
+pub service Lens default Lens.Albedo {
+    fn shade(mat: u8, temp: f32, life: u8, glow: f32, edge: bool, tick: u64) -> u32
+}
+
+/// Handcrafted elemental palette with dynamic 2D fire/lava glow lighting.
+pub layer Lens.Albedo: Lens {
+    fn shade(mat: u8, temp: f32, life: u8, glow: f32, _edge: bool, tick: u64) -> u32 {
+        let v = (life & 31).to_f32() - 16.0
+        let g = glow.clamp(0.0, 2.2)
+        if mat == MAT_EMPTY {
+            // Deep obsidian slate with warm ambient fire/lava light
+            let br = 11.0 + g * 58.0
+            let bg = 14.0 + g * 28.0
+            let bb = 21.0 + g * 12.0
+            return rgba(br.to_u32(), bg.to_u32(), bb.to_u32())
+        }
+        if mat == MAT_STONE {
+            let heat = ((temp - 240.0) / 700.0).clamp(0.0, 1.0)
+            let r = (64.0 + v * 0.9 + g * 85.0 + heat * 165.0).clamp(0.0, 255.0)
+            let gr = (70.0 + v * 0.9 + g * 44.0 + heat * 52.0).clamp(0.0, 255.0)
+            let b = (82.0 + v * 1.0 + g * 18.0 - heat * 30.0).clamp(0.0, 255.0)
+            return rgba(r.to_u32(), gr.to_u32(), b.to_u32())
+        }
+        if mat == MAT_WOOD {
+            let char_t = ((temp - 140.0) / 220.0).clamp(0.0, 1.0)
+            let r = (122.0 + v * 1.1 - char_t * 50.0 + g * 72.0 + char_t * 60.0).clamp(0.0, 255.0)
+            let gr = (76.0 + v * 0.8 - char_t * 48.0 + g * 38.0).clamp(0.0, 255.0)
+            let b = (44.0 + v * 0.5 - char_t * 32.0 + g * 14.0).clamp(0.0, 255.0)
+            return rgba(r.to_u32(), gr.to_u32(), b.to_u32())
+        }
+        if mat == MAT_SAND {
+            let heat = ((temp - 250.0) / 600.0).clamp(0.0, 1.0)
+            let r = (218.0 + v * 1.2 + g * 40.0 + heat * 35.0).clamp(0.0, 255.0)
+            let gr = (178.0 + v * 1.1 + g * 24.0 - heat * 40.0).clamp(0.0, 255.0)
+            let b = (112.0 + v * 0.9 + g * 8.0 - heat * 60.0).clamp(0.0, 255.0)
+            return rgba(r.to_u32(), gr.to_u32(), b.to_u32())
+        }
+        if mat == MAT_WATER {
+            let shimmer = (((tick.to_u32() >> 2) + life.to_u32()) & 15).to_f32() * 1.2
+            let r = (24.0 + shimmer * 0.5 + g * 70.0).clamp(0.0, 255.0)
+            let gr = (128.0 + shimmer + v * 0.7 + g * 46.0).clamp(0.0, 255.0)
+            let b = (212.0 + shimmer + v * 0.8 + g * 16.0).clamp(0.0, 255.0)
+            return rgba(r.to_u32(), gr.to_u32(), b.to_u32())
+        }
+        if mat == MAT_OIL {
+            let r = (56.0 + v * 0.5 + g * 64.0).clamp(0.0, 255.0)
+            let gr = (44.0 + v * 0.5 + g * 34.0).clamp(0.0, 255.0)
+            let b = (62.0 + v * 0.8 + g * 18.0).clamp(0.0, 255.0)
+            return rgba(r.to_u32(), gr.to_u32(), b.to_u32())
+        }
+        if mat == MAT_LAVA {
+            let pulse = (((tick.to_u32() >> 2) + life.to_u32() * 3) & 31).to_f32()
+            let t = ((temp - 400.0) / 700.0).clamp(0.2, 1.0)
+            let r = (230.0 + t * 25.0).clamp(0.0, 255.0)
+            let gr = (60.0 + t * 135.0 + pulse * 1.5).clamp(0.0, 255.0)
+            let b = (12.0 + t * 48.0).clamp(0.0, 255.0)
+            return rgba(r.to_u32(), gr.to_u32(), b.to_u32())
+        }
+        if mat == MAT_FIRE {
+            let f = (life.to_f32() / 48.0).clamp(0.0, 1.0)
+            let r = (225.0 + f * 30.0).clamp(0.0, 255.0)
+            let gr = (42.0 + f * 200.0).clamp(0.0, 255.0)
+            let b = (10.0 + f * f * 155.0).clamp(0.0, 255.0)
+            return rgba(r.to_u32(), gr.to_u32(), b.to_u32())
+        }
+        if mat == MAT_SMOKE {
+            let f = (life.to_f32() / 70.0).clamp(0.15, 1.0)
+            let base = 36.0 + f * 34.0
+            let r = (base + g * 88.0).clamp(0.0, 255.0)
+            let gr = (base + 3.0 + g * 44.0).clamp(0.0, 255.0)
+            let b = (base + 8.0 + g * 18.0).clamp(0.0, 255.0)
+            return rgba(r.to_u32(), gr.to_u32(), b.to_u32())
+        }
+        if mat == MAT_STEAM {
+            let f = (life.to_f32() / 90.0).clamp(0.25, 1.0)
+            let r = (152.0 + f * 68.0 + g * 36.0).clamp(0.0, 255.0)
+            let gr = (178.0 + f * 58.0 + g * 20.0).clamp(0.0, 255.0)
+            let b = (198.0 + f * 48.0).clamp(0.0, 255.0)
+            return rgba(r.to_u32(), gr.to_u32(), b.to_u32())
+        }
+        if mat == MAT_POWDER {
+            let r = (46.0 + v * 0.7 + g * 65.0).clamp(0.0, 255.0)
+            let gr = (45.0 + v * 0.7 + g * 35.0).clamp(0.0, 255.0)
+            let b = (52.0 + v * 0.8 + g * 16.0).clamp(0.0, 255.0)
+            return rgba(r.to_u32(), gr.to_u32(), b.to_u32())
+        }
+        if mat == MAT_ACID {
+            let pulse = (((tick.to_u32() >> 1) + life.to_u32()) & 15).to_f32()
+            let r = (68.0 + pulse * 2.5).clamp(0.0, 255.0)
+            let gr = (232.0 + pulse * 1.4).clamp(0.0, 255.0)
+            let b = (76.0 + pulse * 2.0).clamp(0.0, 255.0)
+            return rgba(r.to_u32(), gr.to_u32(), b.to_u32())
+        }
+        if mat == MAT_SPARK {
+            return rgba(255, 244, 178)
+        }
+        if mat == MAT_ICE {
+            let r = (140.0 + v * 0.8 + g * 50.0).clamp(0.0, 255.0)
+            let gr = (224.0 + v * 0.7 + g * 26.0).clamp(0.0, 255.0)
+            let b = (252.0 + g * 8.0).clamp(0.0, 255.0)
+            return rgba(r.to_u32(), gr.to_u32(), b.to_u32())
+        }
+        // MAT_FUSE
+        let r = (196.0 + v * 0.8 + g * 50.0).clamp(0.0, 255.0)
+        let gr = (142.0 + v * 0.7 + g * 28.0).clamp(0.0, 255.0)
+        let b = (92.0 + v * 0.5).clamp(0.0, 255.0)
+        rgba(r.to_u32(), gr.to_u32(), b.to_u32())
+    }
+}
+
+/// Real-time infrared thermal camera showing the actual temperature field in °C.
+pub layer Lens.Thermal: Lens {
+    fn shade(mat: u8, temp: f32, _life: u8, _glow: f32, edge: bool, _tick: u64) -> u32 {
+        // Map -40..1050 °C -> 0..1 with extra resolution in ambient..400 range
+        let norm = ((temp + 40.0) / 1040.0).clamp(0.0, 1.0)
+        let t = norm.sqrt()
+        let r: f32 = 0.0
+        let g: f32 = 0.0
+        let b: f32 = 0.0
+        if t < 0.25 {
+            let u = t / 0.25
+            r = 10.0 + u * 35.0
+            g = 16.0 + u * 24.0
+            b = 64.0 + u * 116.0
+        } else if t < 0.50 {
+            let u = (t - 0.25) / 0.25
+            r = 45.0 + u * 155.0
+            g = 40.0 - u * 14.0
+            b = 180.0 - u * 50.0
+        } else if t < 0.75 {
+            let u = (t - 0.50) / 0.25
+            r = 200.0 + u * 55.0
+            g = 26.0 + u * 164.0
+            b = 130.0 - u * 120.0
+        } else {
+            let u = (t - 0.75) / 0.25
+            r = 255.0
+            g = 190.0 + u * 65.0
+            b = 10.0 + u * 245.0
+        }
+        if edge && mat != MAT_EMPTY {
+            r = (r + 22.0).min(255.0)
+            g = (g + 22.0).min(255.0)
+            b = (b + 22.0).min(255.0)
+        }
+        rgba(r.to_u32(), g.to_u32(), b.to_u32())
+    }
+}
+
+/// Blueprint / X-Ray schematic view: crisp material boundaries in aqua and ember.
+pub layer Lens.Xray: Lens {
+    fn shade(mat: u8, temp: f32, _life: u8, glow: f32, edge: bool, _tick: u64) -> u32 {
+        if mat == MAT_EMPTY {
+            let g = (glow * 26.0).clamp(0.0, 48.0).to_u32()
+            return rgba(6 + g / 2, 13 + g, 18 + g)
+        }
+        if mat == MAT_FIRE || mat == MAT_LAVA || mat == MAT_SPARK {
+            let hot = ((temp - 200.0) / 800.0).clamp(0.2, 1.0)
+            return rgba((180.0 + hot * 75.0).to_u32(), (70.0 + hot * 140.0).to_u32(), (40.0 + hot * 50.0).to_u32())
+        }
+        if mat == MAT_ACID {
+            return if edge { rgba(130, 255, 140) } else { rgba(34, 118, 52) }
+        }
+        if edge {
+            rgba(28, 195, 176)
+        } else if mat == MAT_POWDER {
+            rgba(74, 34, 42)
+        } else if mat == MAT_WATER || mat == MAT_ICE {
+            rgba(16, 62, 82)
+        } else {
+            rgba(14, 42, 46)
+        }
+    }
+}

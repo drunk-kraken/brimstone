@@ -1,0 +1,633 @@
+/// Core cellular alchemy, thermodynamics, explosions and 2D glow lighting.
+namespace brim
+
+pub const MAT_EMPTY: u8 = 0
+pub const MAT_STONE: u8 = 1
+pub const MAT_WOOD: u8 = 2
+pub const MAT_SAND: u8 = 3
+pub const MAT_WATER: u8 = 4
+pub const MAT_OIL: u8 = 5
+pub const MAT_LAVA: u8 = 6
+pub const MAT_FIRE: u8 = 7
+pub const MAT_SMOKE: u8 = 8
+pub const MAT_STEAM: u8 = 9
+pub const MAT_POWDER: u8 = 10
+pub const MAT_ACID: u8 = 11
+pub const MAT_SPARK: u8 = 12
+pub const MAT_ICE: u8 = 13
+pub const MAT_FUSE: u8 = 14
+
+pub struct World {
+    w: u64
+    h: u64
+    seed: u32
+    tick: u64
+    mat: Vec<u8>
+    temp: Vec<f32>
+    temp_next: Vec<f32>
+    life: Vec<u8>
+    vx: Vec<i8>
+    vy: Vec<i8>
+    mark: Vec<u8>
+    glow: Vec<f32>
+    glow_tmp: Vec<f32>
+    explosions: u32
+    active: u32
+    max_temp: f32
+    vent_x: i32
+    vent_y: i32
+    vent_mat: u8
+}
+
+pub fn World.new(w: u64, h: u64, seed: u32) -> World {
+    let n = w * h
+    let mat: Vec<u8> = []
+    let temp: Vec<f32> = []
+    let temp_next: Vec<f32> = []
+    let life: Vec<u8> = []
+    let vx: Vec<i8> = []
+    let vy: Vec<i8> = []
+    let mark: Vec<u8> = []
+    let glow: Vec<f32> = []
+    let glow_tmp: Vec<f32> = []
+    for _ in 0..n {
+        mat.push(MAT_EMPTY)
+        temp.push(22.0)
+        temp_next.push(22.0)
+        life.push(0)
+        vx.push(0)
+        vy.push(0)
+        mark.push(0)
+        glow.push(0.0)
+        glow_tmp.push(0.0)
+    }
+    World {
+        w, h, seed, tick: 0,
+        mat, temp, temp_next, life, vx, vy, mark, glow, glow_tmp,
+        explosions: 0, active: 0, max_temp: 22.0,
+        vent_x: 0, vent_y: 0, vent_mat: MAT_EMPTY,
+    }
+}
+
+pub fn World.clear(mut w: World, seed: u32) {
+    w.seed = seed
+    w.tick = 0
+    w.explosions = 0
+    w.active = 0
+    w.max_temp = 22.0
+    w.vent_x = 0
+    w.vent_y = 0
+    w.vent_mat = MAT_EMPTY
+    let n = w.w * w.h
+    for i in 0..n {
+        w.mat[i] = MAT_EMPTY
+        w.temp[i] = 22.0
+        w.temp_next[i] = 22.0
+        w.life[i] = 0
+        w.vx[i] = 0
+        w.vy[i] = 0
+        w.mark[i] = 0
+        w.glow[i] = 0.0
+        w.glow_tmp[i] = 0.0
+    }
+}
+
+@inline
+pub fn World.in_bounds(w: World, x: i32, y: i32) -> bool {
+    x >= 0 && y >= 0 && x < w.w.to_i32() && y < w.h.to_i32()
+}
+
+@inline
+pub fn World.idx(w: World, x: i32, y: i32) -> u64 {
+    y.to_u64() * w.w + x.to_u64()
+}
+
+pub fn base_temp(m: u8) -> f32 {
+    if m == MAT_LAVA { return 1080.0 }
+    if m == MAT_FIRE { return 760.0 }
+    if m == MAT_SPARK { return 900.0 }
+    if m == MAT_STEAM { return 125.0 }
+    if m == MAT_SMOKE { return 95.0 }
+    if m == MAT_ICE { return -18.0 }
+    22.0
+}
+
+pub fn base_life(m: u8, r: u32) -> u8 {
+    if m == MAT_FIRE { return (22 + (r % 26)).to_u8() }
+    if m == MAT_SMOKE { return (36 + (r % 34)).to_u8() }
+    if m == MAT_STEAM { return (50 + (r % 42)).to_u8() }
+    if m == MAT_SPARK { return (14 + (r % 22)).to_u8() }
+    (r & 31).to_u8()
+}
+
+pub fn density(m: u8) -> i32 {
+    if m == MAT_EMPTY { return 0 }
+    if m == MAT_SMOKE || m == MAT_STEAM || m == MAT_FIRE { return 1 }
+    if m == MAT_OIL { return 2 }
+    if m == MAT_WATER || m == MAT_ACID { return 3 }
+    if m == MAT_LAVA { return 4 }
+    if m == MAT_SAND || m == MAT_POWDER || m == MAT_SPARK { return 5 }
+    10
+}
+
+pub fn is_liquid(m: u8) -> bool {
+    m == MAT_WATER || m == MAT_OIL || m == MAT_LAVA || m == MAT_ACID
+}
+
+pub fn is_gas(m: u8) -> bool {
+    m == MAT_FIRE || m == MAT_SMOKE || m == MAT_STEAM
+}
+
+pub fn World.set_cell(mut w: World, x: i32, y: i32, m: u8) {
+    if !w.in_bounds(x, y) { return }
+    let i = w.idx(x, y)
+    let r = hash3(w.seed, i.to_u32(), w.tick.to_u32())
+    w.mat[i] = m
+    w.temp[i] = base_temp(m)
+    w.life[i] = base_life(m, r)
+    w.vx[i] = 0
+    w.vy[i] = 0
+}
+
+pub fn World.paint(mut w: World, cx: i32, cy: i32, radius: i32, m: u8) {
+    let rad = std.num.clamp(radius.to_i64(), 1, 24).to_i32()
+    let r2 = rad * rad
+    let dy = -rad
+    while dy <= rad {
+        let dx = -rad
+        while dx <= rad {
+            if dx * dx + dy * dy <= r2 {
+                let x = cx + dx
+                let y = cy + dy
+                if w.in_bounds(x, y) {
+                    let i = w.idx(x, y)
+                    let cur = w.mat[i]
+                    // Empty erases everything; other materials paint over empty or gases
+                    let can = m == MAT_EMPTY || cur == MAT_EMPTY || is_gas(cur) || (m == MAT_FIRE && (cur == MAT_WOOD || cur == MAT_OIL || cur == MAT_POWDER || cur == MAT_FUSE))
+                    if can {
+                        if m == MAT_FIRE && cur != MAT_EMPTY && !is_gas(cur) {
+                            w.temp[i] = w.temp[i].max(620.0)
+                        } else {
+                            // Slight spray scatter for powders/gases/liquids
+                            let h = hash3(w.seed ^ w.tick.to_u32(), x.to_u32(), y.to_u32())
+                            let scatter = (m == MAT_SAND || m == MAT_POWDER || m == MAT_FIRE || m == MAT_SPARK) && rad > 2
+                            if !scatter || (h & 3) != 0 {
+                                w.set_cell(x, y, m)
+                            }
+                        }
+                    }
+                }
+            }
+            dx += 1
+        }
+        dy += 1
+    }
+}
+
+pub fn World.paint_line(mut w: World, x0: i32, y0: i32, x1: i32, y1: i32, radius: i32, m: u8) {
+    let adx = if x1 > x0 { x1 - x0 } else { x0 - x1 }
+    let ady = if y1 > y0 { y1 - y0 } else { y0 - y1 }
+    let steps = std.num.max(adx.to_i64(), ady.to_i64()).to_i32()
+    if steps <= 0 {
+        w.paint(x1, y1, radius, m)
+        return
+    }
+    let s: i32 = 0
+    while s <= steps {
+        let x = x0 + ((x1 - x0) * s) / steps
+        let y = y0 + ((y1 - y0) * s) / steps
+        w.paint(x, y, radius, m)
+        s += std.num.max(1, radius / 2)
+    }
+}
+
+@inline
+fn World.swap_cells(mut w: World, a: u64, b: u64, parity: u8) {
+    let tm = w.mat[a]; w.mat[a] = w.mat[b]; w.mat[b] = tm
+    let tt = w.temp[a]; w.temp[a] = w.temp[b]; w.temp[b] = tt
+    let tl = w.life[a]; w.life[a] = w.life[b]; w.life[b] = tl
+    let tvx = w.vx[a]; w.vx[a] = w.vx[b]; w.vx[b] = tvx
+    let tvy = w.vy[a]; w.vy[a] = w.vy[b]; w.vy[b] = tvy
+    w.mark[a] = parity
+    w.mark[b] = parity
+}
+
+fn World.explode(mut w: World, cx: i32, cy: i32, rad: i32) needs { Fate } {
+    w.explosions += 1
+    let r2 = rad * rad
+    let dy = -rad
+    while dy <= rad {
+        let dx = -rad
+        while dx <= rad {
+            let d2 = dx * dx + dy * dy
+            if d2 <= r2 {
+                let x = cx + dx
+                let y = cy + dy
+                if w.in_bounds(x, y) {
+                    let i = w.idx(x, y)
+                    let m = w.mat[i]
+                    let r = Fate.roll(w.seed, w.tick, i.to_u32())
+                    w.temp[i] = w.temp[i].max(980.0)
+                    if m == MAT_STONE && d2 > (r2 / 3) {
+                        // Outer stone withstands blast but heats up
+                    } else if m == MAT_POWDER && d2 > 4 {
+                        // Chain-ignite nearby powder!
+                        w.temp[i] = 950.0
+                    } else if d2 <= (r2 / 2) {
+                        if (r & 3) == 0 {
+                            w.mat[i] = MAT_SPARK
+                            w.life[i] = (18 + (r % 22)).to_u8()
+                            w.vx[i] = std.num.clamp(dx.to_i64(), -4, 4).to_i8()
+                            w.vy[i] = std.num.clamp(dy.to_i64() - 2, -4, 4).to_i8()
+                        } else {
+                            w.mat[i] = MAT_FIRE
+                            w.life[i] = (24 + (r % 24)).to_u8()
+                        }
+                    } else if (r & 1) == 0 && m != MAT_STONE {
+                        w.mat[i] = if (r & 2) == 0 { MAT_FIRE } else { MAT_SMOKE }
+                        w.life[i] = (20 + (r % 30)).to_u8()
+                    }
+                }
+            }
+            dx += 1
+        }
+        dy += 1
+    }
+}
+
+/// One full simulation tick: heat diffusion + cellular physics.
+pub fn World.step(mut w: World) needs { Gravity, Thermo, Fate } {
+    let tp = w.step_heat()
+    w.step_cells(tp)
+}
+
+/// Heat diffusion & ambient relaxation under the active `Thermo` service.
+pub fn World.step_heat(mut w: World) -> ThermoParams needs { Thermo } {
+    let tp = Thermo.params()
+    let wi = w.w.to_i32()
+    let hi = w.h.to_i32()
+    let max_t: f32 = tp.ambient
+    let y: i32 = 0
+    while y < hi {
+        let row = y.to_u64() * w.w
+        let x: i32 = 0
+        while x < wi {
+            let i = row + x.to_u64()
+            let t = w.temp[i]
+            let m = w.mat[i]
+            if m == MAT_LAVA {
+                // Lava continuously radiates heat
+                let nt = t + (1060.0 - t) * 0.04
+                w.temp_next[i] = nt
+                if nt > max_t { max_t = nt }
+            } else if m == MAT_FIRE || m == MAT_SPARK {
+                let nt = t.max(680.0)
+                w.temp_next[i] = nt
+                if nt > max_t { max_t = nt }
+            } else {
+                let sum: f32 = 0.0
+                let cnt: f32 = 0.0
+                if x > 0 { sum += w.temp[i - 1]; cnt += 1.0 }
+                if x + 1 < wi { sum += w.temp[i + 1]; cnt += 1.0 }
+                if y > 0 { sum += w.temp[i - w.w]; cnt += 1.0 }
+                if y + 1 < hi { sum += w.temp[i + w.w]; cnt += 1.0 }
+                let avg = if cnt > 0.0 { sum / cnt } else { t }
+                let nt = t + (avg - t) * tp.diffusion + (tp.ambient - t) * tp.cool_rate
+                w.temp_next[i] = nt
+                if nt > max_t { max_t = nt }
+            }
+            x += 1
+        }
+        y += 1
+    }
+    let n = w.w * w.h
+    for i in 0..n { w.temp[i] = w.temp_next[i] }
+    w.max_temp = max_t
+    tp
+}
+
+/// Cellular physics & chemical reactions under the active `Gravity` and `Fate` services.
+pub fn World.step_cells(mut w: World, tp: ThermoParams) needs { Gravity, Fate } {
+    w.tick += 1
+    let parity: u8 = ((w.tick & 1) + 1).to_u8()
+    let wi = w.w.to_i32()
+    let hi = w.h.to_i32()
+
+    // Optional scene vent (e.g. Volcano magma spring)
+    if w.vent_mat != MAT_EMPTY && (w.tick % 4) == 0 {
+        w.paint(w.vent_x, w.vent_y, 2, w.vent_mat)
+    }
+
+    let flip_x = (w.tick & 1) == 1
+    let probe = Gravity.pull(wi / 2, hi / 2, wi, hi, w.tick)
+    let bottom_up = probe.dy >= 0
+
+    let active_cnt: u32 = 0
+    let sy: i32 = 0
+    while sy < hi {
+        let cy = if bottom_up { hi - 1 - sy } else { sy }
+        let sx: i32 = 0
+        while sx < wi {
+            let cx = if flip_x { wi - 1 - sx } else { sx }
+            let i = w.idx(cx, cy)
+            let m = w.mat[i]
+            if m != MAT_EMPTY {
+                active_cnt += 1
+                if w.mark[i] != parity {
+                    w.step_cell(cx, cy, i, m, parity, tp)
+                }
+            }
+            sx += 1
+        }
+        sy += 1
+    }
+    w.active = active_cnt
+}
+
+fn World.step_cell(mut w: World, x: i32, y: i32, i: u64, m: u8, parity: u8, tp: ThermoParams) needs { Gravity, Fate } {
+    w.mark[i] = parity
+    let wi = w.w.to_i32()
+    let hi = w.h.to_i32()
+    let r = Fate.roll(w.seed, w.tick, i.to_u32())
+    let t = w.temp[i]
+
+    // --- Phase changes & thermal ignition ---
+    if m == MAT_POWDER {
+        if t > 165.0 * tp.ignite_scale {
+            w.explode(x, y, 10)
+            return
+        }
+    } else if m == MAT_FUSE {
+        if t > 155.0 * tp.ignite_scale {
+            // Heat neighbors so fuse burns steadily along its line
+            if x > 0 { w.temp[i - 1] = w.temp[i - 1].max(520.0) }
+            if x + 1 < wi { w.temp[i + 1] = w.temp[i + 1].max(520.0) }
+            if y > 0 { w.temp[i - w.w] = w.temp[i - w.w].max(520.0) }
+            if y + 1 < hi { w.temp[i + w.w] = w.temp[i + w.w].max(520.0) }
+            if (r & 3) == 0 {
+                w.mat[i] = MAT_SPARK
+                w.life[i] = 16
+                w.vx[i] = ((r >> 4) % 3).to_i8() - 1
+                w.vy[i] = -2
+            } else {
+                w.mat[i] = MAT_FIRE
+                w.life[i] = 24
+            }
+            return
+        }
+        return
+    } else if m == MAT_OIL {
+        if t > 195.0 * tp.ignite_scale {
+            w.mat[i] = MAT_FIRE
+            w.life[i] = (32 + (r % 22)).to_u8()
+            w.temp[i] = 820.0
+            return
+        }
+    } else if m == MAT_WOOD {
+        if t > 270.0 * tp.ignite_scale && (r & 7) == 0 {
+            w.mat[i] = if (r & 8) == 0 { MAT_FIRE } else { MAT_SPARK }
+            w.life[i] = (26 + (r % 24)).to_u8()
+            w.temp[i] = 740.0
+            if (r & 16) == 0 && y > 0 && w.mat[i - w.w] == MAT_EMPTY {
+                w.set_cell(x, y - 1, MAT_SMOKE)
+            }
+            return
+        }
+        return
+    } else if m == MAT_WATER {
+        if t > 105.0 {
+            w.mat[i] = MAT_STEAM
+            w.life[i] = (55 + (r % 40)).to_u8()
+            return
+        }
+        if t < tp.freeze_temp && (r & 7) == 0 {
+            w.mat[i] = MAT_ICE
+            w.life[i] = (r & 31).to_u8()
+            return
+        }
+    } else if m == MAT_ICE {
+        if t > tp.freeze_temp + 8.0 && (r & 3) == 0 {
+            w.mat[i] = MAT_WATER
+            w.life[i] = (r & 31).to_u8()
+            return
+        }
+        return
+    } else if m == MAT_LAVA {
+        if t < 290.0 && (r & 7) == 0 {
+            w.mat[i] = MAT_STONE
+            w.life[i] = (r & 31).to_u8()
+            return
+        }
+    } else if m == MAT_STONE {
+        if t > 980.0 * tp.ignite_scale && (r & 31) == 0 {
+            w.mat[i] = MAT_LAVA
+            w.life[i] = (r & 31).to_u8()
+            return
+        }
+        return
+    }
+
+    // --- Ballistic sparks ---
+    if m == MAT_SPARK {
+        if w.life[i] <= 1 {
+            w.mat[i] = if (r & 1) == 0 { MAT_SMOKE } else { MAT_EMPTY }
+            w.life[i] = 20
+            return
+        }
+        w.life[i] -= 1
+        let g = Gravity.pull(x, y, wi, hi, w.tick)
+        if (r & 3) == 0 {
+            w.vx[i] = std.num.clamp((w.vx[i].to_i32() + g.dx).to_i64(), -4, 4).to_i8()
+            w.vy[i] = std.num.clamp((w.vy[i].to_i32() + g.dy).to_i64(), -4, 4).to_i8()
+        }
+        let nx = x + w.vx[i].to_i32()
+        let ny = y + w.vy[i].to_i32()
+        if w.in_bounds(nx, ny) {
+            let ni = w.idx(nx, ny)
+            let nm = w.mat[ni]
+            if nm == MAT_EMPTY || is_gas(nm) {
+                w.swap_cells(i, ni, parity)
+            } else {
+                // Ignite whatever we hit!
+                w.temp[ni] = w.temp[ni].max(780.0)
+                w.vx[i] = -w.vx[i] / 2
+                w.vy[i] = -w.vy[i] / 2
+            }
+        } else {
+            w.mat[i] = MAT_EMPTY
+        }
+        return
+    }
+
+    // --- Gases: Fire, Smoke, Steam ---
+    if is_gas(m) {
+        if w.life[i] <= 1 {
+            if m == MAT_FIRE && (r & 3) == 0 {
+                w.mat[i] = MAT_SMOKE
+                w.life[i] = (24 + (r % 24)).to_u8()
+            } else if m == MAT_STEAM && t < 55.0 && (r & 3) == 0 {
+                w.mat[i] = MAT_WATER
+                w.life[i] = (r & 31).to_u8()
+            } else {
+                w.mat[i] = MAT_EMPTY
+            }
+            return
+        }
+        w.life[i] -= 1
+        let g = Gravity.pull(x, y, wi, hi, w.tick)
+        // Gases rise opposite to gravity, or swirl in vortex
+        let ux = if g.dx == 0 && g.dy == 0 { ((r % 3).to_i32() - 1) } else { -g.dx }
+        let uy = if g.dx == 0 && g.dy == 0 { ((r >> 2) % 3).to_i32() - 1 } else { -g.dy }
+        let jitter: i32 = ((r >> 4) % 3).to_i32() - 1
+        let nx = x + ux + (if uy != 0 { jitter } else { 0 })
+        let ny = y + uy + (if ux != 0 { jitter } else { 0 })
+        if w.in_bounds(nx, ny) {
+            let ni = w.idx(nx, ny)
+            let nm = w.mat[ni]
+            if nm == MAT_EMPTY || (m == MAT_FIRE && (nm == MAT_SMOKE || nm == MAT_STEAM)) {
+                w.swap_cells(i, ni, parity)
+            } else if m == MAT_FIRE {
+                w.temp[ni] = w.temp[ni].max(620.0)
+            }
+        }
+        return
+    }
+
+    // --- Chemical contact reactions for Lava & Acid ---
+    if m == MAT_LAVA || m == MAT_ACID {
+        let dir_idx = (r & 3).to_i32()
+        let ox: i32 = if dir_idx == 0 { 1 } else if dir_idx == 1 { -1 } else { 0 }
+        let oy: i32 = if dir_idx == 2 { 1 } else if dir_idx == 3 { -1 } else { 0 }
+        let nx = x + ox
+        let ny = y + oy
+        if w.in_bounds(nx, ny) {
+            let ni = w.idx(nx, ny)
+            let nm = w.mat[ni]
+            if m == MAT_LAVA && (nm == MAT_WATER || nm == MAT_ICE) {
+                w.mat[i] = MAT_STONE
+                w.temp[i] = 280.0
+                w.mat[ni] = MAT_STEAM
+                w.life[ni] = 75
+                w.temp[ni] = 150.0
+                return
+            }
+            if m == MAT_ACID {
+                if nm == MAT_WOOD || nm == MAT_SAND || nm == MAT_ICE || (nm == MAT_STONE && (r & 12) == 0) {
+                    w.mat[ni] = MAT_SMOKE
+                    w.life[ni] = 28
+                    if (r & 3) == 0 {
+                        w.mat[i] = MAT_EMPTY
+                        return
+                    }
+                } else if nm == MAT_WATER && (r & 15) == 0 {
+                    w.mat[i] = MAT_WATER
+                    return
+                }
+            }
+        }
+    }
+
+    // --- Granular (Sand, Powder) & Liquids (Water, Oil, Lava, Acid) movement ---
+    let g = Gravity.pull(x, y, wi, hi, w.tick)
+    if g.dx == 0 && g.dy == 0 {
+        // Zero-G gentle drift
+        if (r & 7) == 0 {
+            let dx = ((r >> 3) % 3).to_i32() - 1
+            let dy = ((r >> 5) % 3).to_i32() - 1
+            let nx = x + dx
+            let ny = y + dy
+            if w.in_bounds(nx, ny) {
+                let ni = w.idx(nx, ny)
+                if w.mat[ni] == MAT_EMPTY {
+                    w.swap_cells(i, ni, parity)
+                }
+            }
+        }
+        return
+    }
+
+    // Lava is viscous: moves slower
+    if m == MAT_LAVA && (r & 3) == 0 { return }
+
+    let my_d = density(m)
+    // Try primary gravity direction
+    let tx = x + g.dx
+    let ty = y + g.dy
+    if w.in_bounds(tx, ty) {
+        let ti = w.idx(tx, ty)
+        let tm = w.mat[ti]
+        if tm == MAT_EMPTY || (density(tm) < my_d && (is_gas(tm) || is_liquid(tm))) {
+            w.swap_cells(i, ti, parity)
+            return
+        }
+    }
+
+    // Diagonal slide perpendicular to gravity
+    let px = -g.dy
+    let py = g.dx
+    let side: i32 = if (r & 1) == 0 { 1 } else { -1 }
+    let d1x = x + g.dx + px * side
+    let d1y = y + g.dy + py * side
+    if w.in_bounds(d1x, d1y) {
+        let di = w.idx(d1x, d1y)
+        let dm = w.mat[di]
+        if dm == MAT_EMPTY || (density(dm) < my_d && (is_gas(dm) || is_liquid(dm))) {
+            w.swap_cells(i, di, parity)
+            return
+        }
+    }
+    let d2x = x + g.dx - px * side
+    let d2y = y + g.dy - py * side
+    if w.in_bounds(d2x, d2y) {
+        let di = w.idx(d2x, d2y)
+        let dm = w.mat[di]
+        if dm == MAT_EMPTY || (density(dm) < my_d && (is_gas(dm) || is_liquid(dm))) {
+            w.swap_cells(i, di, parity)
+            return
+        }
+    }
+
+    // Liquids spread laterally perpendicular to gravity
+    if is_liquid(m) {
+        let reach: i32 = if m == MAT_LAVA { 2 } else { 4 }
+        let step: i32 = 1
+        while step <= reach {
+            let lx = x + px * side * step
+            let ly = y + py * side * step
+            if !w.in_bounds(lx, ly) { break }
+            let li = w.idx(lx, ly)
+            let lm = w.mat[li]
+            if lm == MAT_EMPTY || (density(lm) < my_d && (is_gas(lm) || is_liquid(lm))) {
+                w.swap_cells(i, li, parity)
+                return
+            }
+            if lm != m { break }
+            step += 1
+        }
+        // Try opposite lateral side 1 step
+        let rx = x - px * side
+        let ry = y - py * side
+        if w.in_bounds(rx, ry) {
+            let ri = w.idx(rx, ry)
+            let rm = w.mat[ri]
+            if rm == MAT_EMPTY || (density(rm) < my_d && (is_gas(rm) || is_liquid(rm))) {
+                w.swap_cells(i, ri, parity)
+                return
+            }
+        }
+    }
+}
+
+/// Deterministic state hash for tests and verification.
+@overflow(wrap)
+pub fn World.fingerprint(w: World) -> u32 {
+    let h: u32 = 0x811c9dc5 ^ w.tick.to_u32() ^ (w.explosions * 31)
+    let n = w.w * w.h
+    let i: u64 = 0
+    while i < n {
+        let v = w.mat[i].to_u32() | ((w.life[i].to_u32() & 15) << 8)
+        h = (h ^ v) * 0x01000193
+        i += 3
+    }
+    h
+}

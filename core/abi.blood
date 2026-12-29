@@ -1,0 +1,93 @@
+/// Zero-import WebAssembly ABI. The host owns the pixel buffer; the world lives behind a handle.
+namespace brim
+
+pub fn version() -> u32 { 1 }
+
+@export("brim_new")
+pub fn brim_new(w: u32, h: u32, seed: u32) -> u64 {
+    if w < 32 || h < 32 || w > 640 || h > 480 { return 0 }
+    let world = World.new(w.to_u64(), h.to_u64(), seed)
+    world.load_scene(0, seed)
+    std.hot.box_new<World>(move world)
+}
+
+@export("brim_drop")
+pub fn brim_drop(hd: u64) -> bool { std.hot.try_box_drop<World>(hd) }
+
+@export("brim_scene")
+pub fn brim_scene(hd: u64, scene: u32, seed: u32) {
+    let .Some(w) = std.hot.try_box_take<World>(hd) else { return }
+    defer { std.hot.box_put<World>(hd, move w) }
+    w.load_scene(scene, seed)
+}
+
+@export("brim_paint")
+pub fn brim_paint(hd: u64, x: i32, y: i32, radius: i32, mat: u32) {
+    let .Some(w) = std.hot.try_box_take<World>(hd) else { return }
+    defer { std.hot.box_put<World>(hd, move w) }
+    let m = std.num.min(mat, 14).to_u8()
+    w.paint(x, y, radius, m)
+}
+
+@export("brim_line")
+pub fn brim_line(hd: u64, x0: i32, y0: i32, x1: i32, y1: i32, radius: i32, mat: u32) {
+    let .Some(w) = std.hot.try_box_take<World>(hd) else { return }
+    defer { std.hot.box_put<World>(hd, move w) }
+    let m = std.num.min(mat, 14).to_u8()
+    w.paint_line(x0, y0, x1, y1, radius, m)
+}
+
+/// Advance `ticks` steps under gravity `grav` (0 Earth, 1 Vortex, 2 Invert, 3 Zero)
+/// and thermo `thermo` (0 Ambient, 1 Inferno, 2 Frost).
+@export("brim_step")
+pub fn brim_step(hd: u64, grav: u32, thermo: u32, ticks: u32) {
+    let .Some(w) = std.hot.try_box_take<World>(hd) else { return }
+    defer { std.hot.box_put<World>(hd, move w) }
+    let k = std.num.min(ticks.to_u64(), 60)
+    for _ in 0..k {
+        let tp = match thermo {
+            1 => provide { Thermo.Ambient, Thermo.Inferno } { w.step_heat() }
+            2 => provide { Thermo.Ambient, Thermo.Frost } { w.step_heat() }
+            _ => provide { Thermo.Ambient } { w.step_heat() }
+        }
+        match grav {
+            1 => provide { Gravity.Vortex, Fate.Dice } { w.step_cells(tp) }
+            2 => provide { Gravity.Invert, Fate.Dice } { w.step_cells(tp) }
+            3 => provide { Gravity.Zero, Fate.Dice } { w.step_cells(tp) }
+            _ => provide { Gravity.Earth, Fate.Dice } { w.step_cells(tp) }
+        }
+    }
+}
+
+/// Render under lens `l` (0 Albedo, 1 Thermal, 2 Xray).
+@export("brim_render")
+pub fn brim_render(hd: u64, mut out: [u32], lens: u32) {
+    let .Some(w) = std.hot.try_box_take<World>(hd) else { return }
+    defer { std.hot.box_put<World>(hd, move w) }
+    match lens {
+        1 => provide { Lens.Thermal } { w.render(mut out) }
+        2 => provide { Lens.Xray } { w.render(mut out) }
+        _ => provide { Lens.Albedo } { w.render(mut out) }
+    }
+}
+
+/// Read simulation stats: 0 tick, 1 active cells, 2 max temp °C, 3 explosions.
+@export("brim_stat")
+pub fn brim_stat(hd: u64, which: u32) -> f32 {
+    let .Some(w) = std.hot.try_box_take<World>(hd) else { return 0.0 }
+    defer { std.hot.box_put<World>(hd, move w) }
+    match which {
+        0 => w.tick.to_f32()
+        1 => w.active.to_f32()
+        2 => w.max_temp
+        3 => w.explosions.to_f32()
+        _ => 0.0
+    }
+}
+
+@export("brim_fingerprint")
+pub fn brim_fingerprint(hd: u64) -> u32 {
+    let .Some(w) = std.hot.try_box_take<World>(hd) else { return 0 }
+    defer { std.hot.box_put<World>(hd, move w) }
+    w.fingerprint()
+}

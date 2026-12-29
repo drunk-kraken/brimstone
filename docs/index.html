@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Brimstone · Elemental Physics in Blood v0.0.26</title>
+<meta name="description" content="Real-time falling-sand physics, heat diffusion, chain explosions and 2D firelight written in Blood v0.0.26. One freestanding WebAssembly module with zero imports. Swap gravity, thermodynamics and lenses live with provide.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://drunk-kraken.github.io/brimstone/">
+<meta property="og:title" content="Brimstone · Elemental Physics in Blood v0.0.26">
+<meta property="og:description" content="15 interacting materials, real-time heat diffusion, dynamic 2D lighting, and swappable laws of physics via provide — in one zero-import Blood WebAssembly module.">
+<meta property="og:image" content="https://drunk-kraken.github.io/brimstone/share.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Brimstone · Elemental Physics in Blood v0.0.26">
+<meta name="twitter:description" content="15 interacting materials, heat diffusion &amp; swappable laws of physics in one zero-import Blood WebAssembly module.">
+<meta name="twitter:image" content="https://drunk-kraken.github.io/brimstone/share.png">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="preload" href="outfit.woff" as="font" type="font/woff" crossorigin>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main id="stage" aria-label="Brimstone elemental physics canvas">
+  <canvas id="view"></canvas>
+</main>
+
+<header class="top">
+  <div class="brand-row">
+    <div class="brand">
+      <span class="dot"></span>
+      <h1>Brimstone</h1>
+      <span class="by">by The Drunk Kraken</span>
+    </div>
+    <p class="tag">Elemental physics &amp; thermodynamics in <a href="https://github.com/anomalyco/blood" target="_blank" rel="noopener">Blood v0.0.26</a></p>
+  </div>
+  <div class="code-bar">
+    <code id="provide">provide { Gravity.Earth, Thermo.Ambient, Lens.Albedo }</code>
+    <span id="stats"></span>
+  </div>
+</header>
+
+<section class="dock" aria-label="Controls">
+  <div class="row mats" id="mats" role="group" aria-label="Materials"></div>
+  <div class="row controls">
+    <div class="grp" id="scenes" role="group" aria-label="Scenes"></div>
+    <div class="grp" id="gravs" role="group" aria-label="Gravity"></div>
+    <div class="grp" id="thermos" role="group" aria-label="Thermodynamics"></div>
+    <div class="grp" id="lenses" role="group" aria-label="Lens"></div>
+    <div class="grp">
+      <button id="brush" type="button" title="Cycle brush size (B)">Brush: M</button>
+      <button id="pause" type="button" aria-pressed="false" title="Pause / Resume (Space)">Pause</button>
+      <button id="reset" type="button" title="Reset scene (R)">Reset</button>
+    </div>
+  </div>
+</section>
+
+<footer class="foot">
+  <span>Unofficial. Not affiliated with Anomaly or the Blood team.</span>
+  <span class="links">
+    <a href="https://github.com/drunk-kraken/brimstone" target="_blank" rel="noopener">Source</a>
+    <a href="https://drunk-kraken.github.io/blood-harbor/" target="_blank" rel="noopener">Blood Harbor</a>
+    <a class="kits" href="https://whop.com/blueprint-kits/" target="_blank" rel="noopener">Blood Kits (20% off: BLOODLAUNCH)</a>
+    <a href="https://blueprintkits.gumroad.com" target="_blank" rel="noopener">Gumroad</a>
+  </span>
+</footer>
+
+<div id="loading">Igniting Brimstone…</div>
+<noscript><div class="noscript">Brimstone needs JavaScript to load its WebAssembly module.</div></noscript>
+<script type="module" src="app.js"></script>
+</body>
+</html>

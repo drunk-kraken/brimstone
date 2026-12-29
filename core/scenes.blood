@@ -1,0 +1,135 @@
+/// Built-in pirate alchemy scenes that erupt into motion immediately on load.
+namespace brim
+
+fn fill_rect(mut w: World, x0: i32, y0: i32, x1: i32, y1: i32, m: u8) {
+    let y = y0
+    while y <= y1 {
+        let x = x0
+        while x <= x1 {
+            w.set_cell(x, y, m)
+            x += 1
+        }
+        y += 1
+    }
+}
+
+fn fill_barrel(mut w: World, cx: i32, cy: i32, rx: i32, ry: i32, fill: u8) {
+    // Oak barrel walls with gunpowder/oil inside
+    fill_rect(mut w, cx - rx, cy - ry, cx + rx, cy + ry, MAT_WOOD)
+    fill_rect(mut w, cx - rx + 2, cy - ry + 2, cx + rx - 2, cy + ry - 2, fill)
+}
+
+/// Load one of 4 scenes: 0 Powder Keg, 1 Volcano, 2 Crucible, 3 Empty.
+pub fn World.load_scene(mut w: World, scene: u32, seed: u32) {
+    w.clear(seed)
+    let wi = w.w.to_i32()
+    let hi = w.h.to_i32()
+
+    // Stone floor border so scenes stay framed
+    fill_rect(mut w, 0, hi - 4, wi - 1, hi - 1, MAT_STONE)
+
+    if scene == 0 {
+        // === POWDER KEG: pirate galleon hold with burning fuse & chain reaction ===
+        // Hull walls
+        fill_rect(mut w, 0, 0, 3, hi - 1, MAT_STONE)
+        fill_rect(mut w, wi - 4, 0, wi - 1, hi - 1, MAT_STONE)
+
+        // Bilge water pool on the bottom
+        fill_rect(mut w, 4, hi - 22, wi - 5, hi - 5, MAT_WATER)
+        // Floating oil slick on right half of the bilge
+        fill_rect(mut w, wi / 2 - 12, hi - 27, wi - 5, hi - 23, MAT_OIL)
+
+        // Main wooden deck suspended above the bilge
+        let deck_y = hi - 48
+        fill_rect(mut w, 10, deck_y, wi - 11, deck_y + 3, MAT_WOOD)
+        // Deck support pillars
+        fill_rect(mut w, 34, deck_y + 4, 38, hi - 5, MAT_WOOD)
+        fill_rect(mut w, wi - 39, deck_y + 4, wi - 35, hi - 5, MAT_WOOD)
+
+        // Three gunpowder kegs along the deck
+        fill_barrel(mut w, wi / 4 + 12, deck_y - 12, 11, 11, MAT_POWDER)
+        fill_barrel(mut w, wi / 2, deck_y - 14, 13, 13, MAT_POWDER)
+        fill_barrel(mut w, (wi * 3) / 4 - 10, deck_y - 12, 11, 11, MAT_POWDER)
+
+        // Upper wooden shelf with sandbags + acid vat
+        let shelf_y = deck_y - 40
+        fill_rect(mut w, wi / 2 - 36, shelf_y, wi / 2 + 36, shelf_y + 2, MAT_WOOD)
+        fill_rect(mut w, wi / 2 - 32, shelf_y - 14, wi / 2 - 8, shelf_y - 1, MAT_SAND)
+        fill_rect(mut w, wi / 2 + 8, shelf_y - 12, wi / 2 + 30, shelf_y - 1, MAT_OIL)
+
+        // Powder trail linking the barrels
+        fill_rect(mut w, wi / 4 + 24, deck_y - 3, (wi * 3) / 4 - 22, deck_y - 1, MAT_POWDER)
+
+        // Burning pirate fuse snaking from left wall into the first barrel!
+        let fx = 12
+        while fx <= wi / 4 + 2 {
+            w.set_cell(fx, deck_y - 1, MAT_FUSE)
+            w.set_cell(fx, deck_y - 2, MAT_FUSE)
+            fx += 1
+        }
+        // Spark at the tip of the fuse
+        w.paint(13, deck_y - 2, 3, MAT_FIRE)
+        return
+    }
+
+    if scene == 1 {
+        // === VOLCANO: active caldera pouring molten magma into the sea ===
+        // Deep ocean on the right
+        fill_rect(mut w, wi / 2 - 10, hi - 34, wi - 1, hi - 5, MAT_WATER)
+        // Sandy seabed
+        fill_rect(mut w, wi / 2 - 16, hi - 9, wi - 1, hi - 5, MAT_SAND)
+
+        // Stepped volcanic mountain on the left
+        let y = 26
+        while y < hi - 4 {
+            let progress = (y - 26)
+            let right_edge = 36 + (progress * 7) / 8
+            let left_edge = 0
+            fill_rect(mut w, left_edge, y, std.num.min(right_edge.to_i64(), (wi / 2 + 18).to_i64()).to_i32(), y, MAT_STONE)
+            y += 1
+        }
+        // Carve caldera & cascading lava channel
+        fill_rect(mut w, 12, 18, 34, 42, MAT_EMPTY)
+        fill_rect(mut w, 30, 32, 48, 38, MAT_EMPTY)
+        // Fill caldera with glowing magma + active vent
+        fill_rect(mut w, 14, 20, 34, 40, MAT_LAVA)
+        fill_rect(mut w, 32, 33, 52, 37, MAT_LAVA)
+        w.vent_x = 24
+        w.vent_y = 22
+        w.vent_mat = MAT_LAVA
+
+        // Wooden pirate pier & powder crate on the far right coast
+        fill_rect(mut w, wi - 46, hi - 40, wi - 4, hi - 37, MAT_WOOD)
+        fill_rect(mut w, wi - 42, hi - 36, wi - 39, hi - 5, MAT_WOOD)
+        fill_rect(mut w, wi - 14, hi - 36, wi - 11, hi - 5, MAT_WOOD)
+        fill_barrel(mut w, wi - 26, hi - 48, 8, 8, MAT_POWDER)
+        return
+    }
+
+    if scene == 2 {
+        // === CRUCIBLE: alchemist's multi-stage acid, sand, oil & fire chamber ===
+        // Upper stone funnel holding Acid over a Wood plug
+        fill_rect(mut w, wi / 2 - 34, 14, wi / 2 - 30, 42, MAT_STONE)
+        fill_rect(mut w, wi / 2 + 30, 14, wi / 2 + 34, 42, MAT_STONE)
+        fill_rect(mut w, wi / 2 - 30, 40, wi / 2 - 8, 43, MAT_STONE)
+        fill_rect(mut w, wi / 2 + 8, 40, wi / 2 + 30, 43, MAT_STONE)
+        fill_rect(mut w, wi / 2 - 7, 40, wi / 2 + 7, 43, MAT_WOOD)
+        fill_rect(mut w, wi / 2 - 28, 22, wi / 2 + 28, 39, MAT_ACID)
+
+        // Mid stone chambers: Sand on left, Oil + Powder on right
+        fill_rect(mut w, 24, 68, wi - 25, 71, MAT_WOOD)
+        fill_rect(mut w, 28, 52, wi / 2 - 14, 67, MAT_SAND)
+        fill_rect(mut w, wi / 2 + 14, 54, wi - 29, 67, MAT_OIL)
+        fill_barrel(mut w, wi / 2, 58, 10, 9, MAT_POWDER)
+
+        // Lower lava brazier heating the crucible from below
+        fill_rect(mut w, wi / 2 - 32, hi - 18, wi / 2 + 32, hi - 5, MAT_STONE)
+        fill_rect(mut w, wi / 2 - 26, hi - 16, wi / 2 + 26, hi - 8, MAT_LAVA)
+        // Side water basins
+        fill_rect(mut w, 8, hi - 24, wi / 2 - 36, hi - 5, MAT_WATER)
+        fill_rect(mut w, wi / 2 + 36, hi - 24, wi - 9, hi - 5, MAT_WATER)
+        return
+    }
+
+    // Scene 3: Empty canvas with stone floor
+}

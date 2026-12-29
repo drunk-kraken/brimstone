@@ -1,0 +1,93 @@
+/// Dynamic 2D glow pass and Lens-based pixel renderer.
+namespace brim
+
+/// Compute a fast separable 2D light glow field from emissive cells (Lava, Fire, Spark, Acid).
+fn World.update_glow(mut w: World) {
+    let wi = w.w.to_i32()
+    let hi = w.h.to_i32()
+    let n = w.w * w.h
+
+    // Seed emissive sources
+    for i in 0..n {
+        let m = w.mat[i]
+        let e: f32 = if m == MAT_LAVA {
+            1.6
+        } else if m == MAT_FIRE {
+            1.4
+        } else if m == MAT_SPARK {
+            1.9
+        } else if m == MAT_ACID {
+            0.45
+        } else if w.temp[i] > 380.0 {
+            ((w.temp[i] - 380.0) / 650.0).clamp(0.0, 0.9)
+        } else {
+            0.0
+        }
+        w.glow[i] = e
+    }
+
+    // Two fast box-blur passes (horizontal then vertical) for soft radial firelight
+    for _ in 0..2u64 {
+        let y: i32 = 0
+        while y < hi {
+            let row = y.to_u64() * w.w
+            let x: i32 = 0
+            while x < wi {
+                let i = row + x.to_u64()
+                let s = w.glow[i] * 2.0
+                let c: f32 = 2.0
+                if x > 0 { s += w.glow[i - 1]; c += 1.0 }
+                if x > 2 { s += w.glow[i - 3] * 0.6; c += 0.6 }
+                if x + 1 < wi { s += w.glow[i + 1]; c += 1.0 }
+                if x + 3 < wi { s += w.glow[i + 3] * 0.6; c += 0.6 }
+                w.glow_tmp[i] = s / c
+                x += 1
+            }
+            y += 1
+        }
+        let y2: i32 = 0
+        while y2 < hi {
+            let row = y2.to_u64() * w.w
+            let x2: i32 = 0
+            while x2 < wi {
+                let i = row + x2.to_u64()
+                let s = w.glow_tmp[i] * 2.0
+                let c: f32 = 2.0
+                if y2 > 0 { s += w.glow_tmp[i - w.w]; c += 1.0 }
+                if y2 > 2 { s += w.glow_tmp[i - w.w * 3] * 0.6; c += 0.6 }
+                if y2 + 1 < hi { s += w.glow_tmp[i + w.w]; c += 1.0 }
+                if y2 + 3 < hi { s += w.glow_tmp[i + w.w * 3] * 0.6; c += 0.6 }
+                w.glow[i] = s / c
+                x2 += 1
+            }
+            y2 += 1
+        }
+    }
+}
+
+/// Render every cell into `out` using whichever `Lens` layer was provided.
+pub fn World.render(mut w: World, mut out: [u32]) needs { Lens } {
+    let n = w.w * w.h
+    if out.len() < n { return }
+    w.update_glow()
+    let wi = w.w.to_i32()
+    let hi = w.h.to_i32()
+    let y: i32 = 0
+    while y < hi {
+        let row = y.to_u64() * w.w
+        let x: i32 = 0
+        while x < wi {
+            let i = row + x.to_u64()
+            let m = w.mat[i]
+            let edge = m != MAT_EMPTY && (
+                (x > 0 && w.mat[i - 1] != m) ||
+                (x + 1 < wi && w.mat[i + 1] != m) ||
+                (y > 0 && w.mat[i - w.w] != m) ||
+                (y + 1 < hi && w.mat[i + w.w] != m)
+            )
+            out[i] = Lens.shade(m, w.temp[i], w.life[i], w.glow[i], edge, w.tick)
+            x += 1
+        }
+        y += 1
+    }
+}

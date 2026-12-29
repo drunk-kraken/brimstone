@@ -1,0 +1,156 @@
+namespace brim
+
+fn empty_world(seed: u32) -> World {
+    World.new(64, 48, seed)
+}
+
+fn count_mat(w: World, m: u8) -> u32 {
+    let c: u32 = 0
+    for i in 0..(w.w * w.h) {
+        if w.mat[i] == m { c += 1 }
+    }
+    c
+}
+
+layer Fate.Fixed(v: u32): Fate {
+    fn roll(_seed: u32, _tick: u64, _idx: u32) -> u32 { v }
+}
+
+test "same seed and scene produce bit-identical fingerprints" {
+    let a = World.new(80, 48, 42)
+    a.load_scene(0, 42)
+    let b = World.new(80, 48, 42)
+    b.load_scene(0, 42)
+    provide { Gravity.Earth, Thermo.Ambient, Fate.Dice } {
+        for _ in 0..40u64 {
+            a.step()
+            b.step()
+        }
+    }
+    assert a.fingerprint() == b.fingerprint()
+}
+
+test "different seeds diverge" {
+    let a = World.new(80, 48, 7)
+    a.load_scene(0, 7)
+    let b = World.new(80, 48, 99)
+    b.load_scene(0, 99)
+    provide { Gravity.Earth, Thermo.Ambient, Fate.Dice } {
+        for _ in 0..30u64 {
+            a.step()
+            b.step()
+        }
+    }
+    assert a.fingerprint() != b.fingerprint()
+}
+
+test "sand falls under Gravity.Earth and rises under Gravity.Invert" {
+    let w = empty_world(1)
+    w.set_cell(32, 20, MAT_SAND)
+    provide { Gravity.Earth, Thermo.Ambient, Fate.Fixed(0) } {
+        for _ in 0..10u64 { w.step() }
+    }
+    assert w.mat[w.idx(32, 30)] == MAT_SAND
+
+    provide { Gravity.Invert, Thermo.Ambient, Fate.Fixed(0) } {
+        for _ in 0..15u64 { w.step() }
+    }
+    assert w.mat[w.idx(32, 15)] == MAT_SAND
+}
+
+test "Gravity.Vortex produces tangential orbital pull" {
+    let top = provide { Gravity.Vortex } { Gravity.pull(32, 10, 64, 48, 1) }
+    let bot = provide { Gravity.Vortex } { Gravity.pull(32, 38, 64, 48, 1) }
+    assert top.dx > 0
+    assert bot.dx < 0
+}
+
+test "lava meeting water creates stone and steam" {
+    let w = empty_world(5)
+    w.paint(32, 24, 3, MAT_WATER)
+    w.paint(32, 18, 3, MAT_LAVA)
+    provide { Gravity.Earth, Thermo.Ambient, Fate.Dice } {
+        for _ in 0..35u64 { w.step() }
+    }
+    assert count_mat(w, MAT_STONE) > 0
+    assert count_mat(w, MAT_STEAM) > 0
+}
+
+test "fire ignites gunpowder and triggers an explosion" {
+    let w = empty_world(11)
+    w.paint(32, 30, 5, MAT_POWDER)
+    w.paint(32, 25, 2, MAT_FIRE)
+    provide { Gravity.Earth, Thermo.Ambient, Fate.Dice } {
+        for _ in 0..25u64 { w.step() }
+    }
+    assert w.explosions > 0
+}
+
+test "powder keg scene self-detonates via its burning fuse" {
+    let w = World.new(120, 72, 13)
+    w.load_scene(0, 13)
+    provide { Gravity.Earth, Thermo.Ambient, Fate.Dice } {
+        for _ in 0..160u64 { w.step() }
+    }
+    assert w.explosions > 0
+}
+
+test "acid dissolves wood" {
+    let w = empty_world(19)
+    for x in 24..40i32 { w.set_cell(x, 30, MAT_WOOD) }
+    let before = count_mat(w, MAT_WOOD)
+    w.paint(32, 26, 3, MAT_ACID)
+    provide { Gravity.Earth, Thermo.Ambient, Fate.Dice } {
+        for _ in 0..50u64 { w.step() }
+    }
+    assert count_mat(w, MAT_WOOD) < before
+}
+
+test "Thermo.Frost wraps Thermo.Ambient and freezes water into ice" {
+    let w = empty_world(23)
+    w.paint(32, 30, 4, MAT_WATER)
+    provide { Gravity.Earth, Thermo.Ambient, Thermo.Frost, Fate.Dice } {
+        for _ in 0..80u64 { w.step() }
+    }
+    assert count_mat(w, MAT_ICE) > 0
+}
+
+test "Thermo.Inferno wraps Thermo.Ambient and raises ambient temperature" {
+    let base = provide { Thermo.Ambient } { Thermo.params() }
+    let hot = provide { Thermo.Ambient, Thermo.Inferno } { Thermo.params() }
+    assert hot.ambient > base.ambient + 150.0
+    assert hot.ignite_scale < base.ignite_scale
+}
+
+test "all three Lens layers render opaque distinct frames" {
+    let w = World.new(64, 48, 31)
+    w.load_scene(1, 31)
+    provide { Gravity.Earth, Thermo.Ambient, Fate.Dice } {
+        for _ in 0..10u64 { w.step() }
+    }
+    let n: u64 = 64 * 48
+    let a: Vec<u32> = []
+    let b: Vec<u32> = []
+    let c: Vec<u32> = []
+    for _ in 0..n { a.push(0); b.push(0); c.push(0) }
+    provide { Lens.Albedo } { w.render(mut a) }
+    provide { Lens.Thermal } { w.render(mut b) }
+    provide { Lens.Xray } { w.render(mut c) }
+    let diff_ab: u32 = 0
+    let diff_ac: u32 = 0
+    for i in 0..n {
+        assert (a[i] >> 24) == 255
+        assert (b[i] >> 24) == 255
+        assert (c[i] >> 24) == 255
+        if a[i] != b[i] { diff_ab += 1 }
+        if a[i] != c[i] { diff_ac += 1 }
+    }
+    assert diff_ab > 500
+    assert diff_ac > 500
+}
+
+test "paint_line draws continuous strokes and respects bounds" {
+    let w = empty_world(37)
+    w.paint_line(-5, 10, 40, 10, 2, MAT_STONE)
+    assert count_mat(w, MAT_STONE) > 40
+}
