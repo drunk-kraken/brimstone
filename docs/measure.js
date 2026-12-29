@@ -51,9 +51,31 @@
     if (u.hostname === "whop.com" || u.hostname === "www.whop.com" || u.hostname === "blueprintkits.gumroad.com") return {a:a,u:u};
     return null;
   }
+  var checkoutPaths = ["/checkout/ch_XleeOd85YDv2pqj", "/checkout/ch_cCNRZIqVfWvL7V0", "/checkout/ch_0TH7stslrc6wRuu", "/checkout/ch_rWDsFRbvG47HJlD", "/checkout/ch_Y495Kpuys7GqsfE", "/checkout/ch_YGKwYMz0jKMTUw6", "/checkout/ch_C5VbnHhbBAYyRWI"];
+  var checkoutByChannel = {
+    "x": "https://whop.com/checkout/ch_XleeOd85YDv2pqj/",
+    "devto": "https://whop.com/checkout/ch_cCNRZIqVfWvL7V0/",
+    "hashnode": "https://whop.com/checkout/ch_0TH7stslrc6wRuu/",
+    "harbor": "https://whop.com/checkout/ch_rWDsFRbvG47HJlD/",
+    "newsletters": "https://whop.com/checkout/ch_Y495Kpuys7GqsfE/",
+    "discord": "https://whop.com/checkout/ch_YGKwYMz0jKMTUw6/",
+    "reddit": "https://whop.com/checkout/ch_C5VbnHhbBAYyRWI/"
+};
   function attribute(event) {
     var link = storeLink(event);
     if (!link || !acquisition) return link;
+    var checkouts = checkoutPaths;
+    if ((link.u.hostname === "whop.com" || link.u.hostname === "www.whop.com") &&
+        (checkouts.indexOf(link.u.pathname.replace(/\/$/, "")) !== -1 ||
+         /^\/checkout\/plan_gHnxlBqbMUIr8\/?$/.test(link.u.pathname))) {
+      var target = Object.prototype.hasOwnProperty.call(checkoutByChannel, acquisition.channel)
+        ? checkoutByChannel[acquisition.channel] : null;
+      if (target) {
+        link.u = new URL(target);
+        link.a.href = target;
+        return link;
+      }
+    }
     link.u.searchParams.set("utm_source", acquisition.channel);
     link.u.searchParams.set("utm_campaign", "blood-ene");
     var medium = {x:"social",devto:"article",hashnode:"article",harbor:"article",discord:"community",newsletters:"newsletter",reddit:"community",quora:"community"};
